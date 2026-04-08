@@ -226,6 +226,7 @@ def test_optional_field_ts(default_input_struct_lc: InputParameters):
     assert isinstance(ts.spin_temperature, Array)
     assert isinstance(ts.xray_ionised_fraction, Array)
     assert isinstance(ts.kinetic_temp_neutral, Array)
+    assert isinstance(ts.J_alpha, Array)
     assert ts.J_21_LW is None
 
     inputs = default_input_struct_lc.evolve_input_structs(

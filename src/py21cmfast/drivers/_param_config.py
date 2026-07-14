@@ -446,6 +446,18 @@ class single_field_func(_OutputStructComputationInspect):  # noqa: N801
         regen = kwargs.pop("regenerate", True)
         write = kwargs.pop("write", False)
 
+        if (
+            self._func.__name__ == "compute_spin_temperature"
+            and kwargs.get("j_alpha_external") is not None
+        ):
+            if cache is not None and (not regen or write):
+                logger.info(
+                    "Bypassing cache for compute_spin_temperature because "
+                    "j_alpha_external is not part of the cache key."
+                )
+            regen = True
+            write = False
+
         out = self._handle_read_from_cache(inputs, current_redshift, cache, regen)
 
         free_cosmo_tables = kwargs.pop("free_cosmo_tables", True)

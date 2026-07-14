@@ -902,14 +902,18 @@ void init_first_Ts(TsBox *box, float *dens, float z, float zp, double *x_e_ave, 
 #pragma omp parallel private(box_ct) num_threads(simulation_options_global -> N_THREADS)
     {
         double gdens;
+        double external_J_alpha;
         float curr_xalpha;
 #pragma omp for
         for (box_ct = 0; box_ct < HII_TOT_NUM_PIXELS; box_ct++) {
             gdens = dens[box_ct] * inverse_growth_factor_z * growth_factor_zp;
+            external_J_alpha = box->J_alpha[box_ct];
             box->kinetic_temp_neutral[box_ct] = TK * (1.0 + cT_ad * gdens);
             box->xray_ionised_fraction[box_ct] = xe;
+            box->J_alpha[box_ct] = external_J_alpha;
             // compute the spin temperature
-            box->spin_temperature[box_ct] = get_Ts(z, gdens, TK, xe, 0, &curr_xalpha);
+            box->spin_temperature[box_ct] =
+                get_Ts(z, gdens, TK, xe, external_J_alpha, &curr_xalpha);
         }
     }
 }
@@ -1176,6 +1180,7 @@ struct Box_rad_terms {
     double dxheat_dt;
     double dxlya_dt;
     double dstarlya_dt;
+    double external_J_alpha;
     double dstarLW_dt;
     double dstarlya_cont_dt;
     double dstarlya_inj_dt;
@@ -1190,6 +1195,7 @@ struct Ts_cell {
     double Ts;
     double x_e;
     double Tk;
+    double J_alpha;
     double J_21_LW;
 };
 
@@ -1304,7 +1310,9 @@ struct Ts_cell get_Ts_fast(float zp, float dzp, struct spintemp_from_sfr_prefact
     output.Tk = Tk;
     output.J_21_LW = astro_options_global->USE_MINI_HALOS ? rad->dstarLW_dt : 0.;
 
-    double J_alpha_tot = rad->dstarlya_dt + rad->dxlya_dt;  // not really d/dz, but the lya flux
+    double J_alpha_tot = rad->dstarlya_dt + rad->dxlya_dt +
+                         rad->external_J_alpha;  // not really d/dz, but the lya flux
+    output.J_alpha = J_alpha_tot;
 
     // JD: I'm leaving these as comments in case I'm wrong, but there's NO WAY a compiler doesn't
     // know the fastest way to invert a number
@@ -1813,6 +1821,7 @@ void ts_main(float redshift, float prev_redshift, float perturbed_field_redshift
                            zp_consts.Nb_zp * (1 + curr_delta);
             rad.dstarlya_dt =
                 dstarlya_dt_box[box_ct] * zp_consts.lya_star_prefactor * zp_consts.volunit_inv;
+            rad.external_J_alpha = this_spin_temp->J_alpha[box_ct];
             rad.delta = curr_delta;
             if (astro_options_global->USE_MINI_HALOS) {
                 rad.dstarLW_dt = dstarlyLW_dt_box[box_ct] * zp_consts.lya_star_prefactor *
@@ -1832,6 +1841,7 @@ void ts_main(float redshift, float prev_redshift, float perturbed_field_redshift
             this_spin_temp->spin_temperature[box_ct] = ts_cell.Ts;
             this_spin_temp->kinetic_temp_neutral[box_ct] = ts_cell.Tk;
             this_spin_temp->xray_ionised_fraction[box_ct] = ts_cell.x_e;
+            this_spin_temp->J_alpha[box_ct] = ts_cell.J_alpha;
             if (astro_options_global->USE_MINI_HALOS) {
                 this_spin_temp->J_21_LW[box_ct] = ts_cell.J_21_LW;
             }
@@ -1839,8 +1849,9 @@ void ts_main(float redshift, float prev_redshift, float perturbed_field_redshift
             // Single cell debug
             if (box_ct == 0) {
                 LOG_SUPER_DEBUG(
-                    "Cell0: delta: %.3e | xheat: %.3e | dxion: %.3e | dxlya: %.3e | dstarlya: %.3e",
-                    curr_delta, rad.dxheat_dt, rad.dxion_dt, rad.dxlya_dt, rad.dstarlya_dt);
+                    "Cell0: delta: %.3e | xheat: %.3e | dxion: %.3e | dxlya: %.3e | dstarlya: %.3e | Jalpha_ext: %.3e",
+                    curr_delta, rad.dxheat_dt, rad.dxion_dt, rad.dxlya_dt, rad.dstarlya_dt,
+                    rad.external_J_alpha);
                 if (astro_options_global->USE_LYA_HEATING) {
                     LOG_SUPER_DEBUG("Lya inj %.3e | Lya cont %.3e", rad.dstarlya_inj_dt,
                                     rad.dstarlya_cont_dt);
@@ -1853,7 +1864,7 @@ void ts_main(float redshift, float prev_redshift, float perturbed_field_redshift
             }
 
 #if LOG_LEVEL >= DEBUG_LEVEL
-            J_alpha_ave += rad.dxlya_dt + rad.dstarlya_dt;
+            J_alpha_ave += ts_cell.J_alpha;
             xheat_ave += rad.dxheat_dt;
             xion_ave += rad.dxion_dt;
             Ts_ave += ts_cell.Ts;

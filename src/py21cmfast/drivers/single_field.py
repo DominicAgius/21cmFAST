@@ -592,6 +592,7 @@ def compute_spin_temperature(
     inputs: InputParameters | None = None,
     xray_source_box: XraySourceBox | None = None,
     previous_spin_temp: TsBox | None = None,
+    j_alpha_external: np.ndarray | None = None,
     cleanup: bool = False,
 ) -> TsBox:
     r"""
@@ -618,6 +619,12 @@ def compute_spin_temperature(
         redshifts/filter radii required by the spin temperature algorithm.
     previous_spin_temp : :class:`TsBox` or None
         The previous spin temperature box. Needed when we are beyond the first snapshot
+    j_alpha_external : array-like, optional
+        An additive Ly-alpha flux contribution on the TsBox grid for the current solve.
+        This is added in C to the astrophysical Ly-alpha flux computed for the same step,
+        and the returned ``TsBox.J_alpha`` stores the final total used in the solver.
+        Calls providing this argument bypass cache reads/writes because the external
+        field is not part of the normal cache key.
 
     Returns
     -------
@@ -647,6 +654,19 @@ def compute_spin_temperature(
         redshift=redshift,
         inputs=inputs,
     )
+
+    if j_alpha_external is None:
+        box.J_alpha = box.J_alpha.initialize()
+    else:
+        j_alpha_external = np.ascontiguousarray(j_alpha_external, dtype=np.float32)
+        if j_alpha_external.shape != box.J_alpha.shape:
+            raise ValueError(
+                "j_alpha_external must have shape "
+                f"{box.J_alpha.shape}, got {j_alpha_external.shape}"
+            )
+        box.J_alpha = box.J_alpha.initialize()._with_value_not_computed(
+            j_alpha_external
+        )
 
     # Run the C Code
     return box.compute(

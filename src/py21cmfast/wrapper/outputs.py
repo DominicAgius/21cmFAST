@@ -1238,6 +1238,7 @@ class TsBox(OutputStructZ):
     spin_temperature = _arrayfield()
     xray_ionised_fraction = _arrayfield()
     kinetic_temp_neutral = _arrayfield()
+    J_alpha = _arrayfield()
     J_21_LW = _arrayfield(optional=True)
     Q_HI: float = attrs.field(default=1.0)
 
@@ -1267,6 +1268,7 @@ class TsBox(OutputStructZ):
             "spin_temperature": Array(shape, dtype=np.float32),
             "xray_ionised_fraction": Array(shape, dtype=np.float32),
             "kinetic_temp_neutral": Array(shape, dtype=np.float32),
+            "J_alpha": Array(shape, dtype=np.float32),
         }
         if inputs.astro_options.USE_MINI_HALOS:
             out["J_21_LW"] = Array(shape, dtype=np.float32)

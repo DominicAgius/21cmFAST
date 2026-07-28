@@ -623,8 +623,9 @@ def compute_spin_temperature(
         An additive Ly-alpha flux contribution on the TsBox grid for the current solve.
         This is added in C to the astrophysical Ly-alpha flux computed for the same step,
         and the returned ``TsBox.J_alpha`` stores the final total used in the solver.
-        Calls providing this argument bypass cache reads/writes because the external
-        field is not part of the normal cache key.
+        NOTE: ``j_alpha_external`` is NOT part of the cache key, so cached boxes are
+        keyed only on the usual parameters/redshift/seed. See the caching caveat in
+        ``dm21cm/v4/21cmfast_changelog.md``.
 
     Returns
     -------

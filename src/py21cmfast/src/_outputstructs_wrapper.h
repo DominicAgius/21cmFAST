@@ -79,6 +79,8 @@ typedef struct TsBox {
     float *xray_ionised_fraction;
     float *kinetic_temp_neutral;
     float *J_alpha;
+    float *input_heating;
+    float *input_ionization;
     float *J_21_LW;
     double Q_HI;
 } TsBox;

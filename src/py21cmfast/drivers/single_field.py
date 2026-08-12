@@ -592,7 +592,9 @@ def compute_spin_temperature(
     inputs: InputParameters | None = None,
     xray_source_box: XraySourceBox | None = None,
     previous_spin_temp: TsBox | None = None,
-    j_alpha_external: np.ndarray | None = None,
+    input_heating: np.ndarray | None = None,
+    input_ionization: np.ndarray | None = None,
+    input_jalpha: np.ndarray | None = None,
     cleanup: bool = False,
 ) -> TsBox:
     r"""
@@ -619,13 +621,34 @@ def compute_spin_temperature(
         redshifts/filter radii required by the spin temperature algorithm.
     previous_spin_temp : :class:`TsBox` or None
         The previous spin temperature box. Needed when we are beyond the first snapshot
-    j_alpha_external : array-like, optional
+    input_heating : array-like, optional
+        Per-cell heating injected during this step, as an already-integrated temperature
+        increment in Kelvin (**not** a rate). It is added to the kinetic temperature
+        alongside the ``* dzp`` integration of the astrophysical terms.
+    input_ionization : array-like, optional
+        Per-cell ionization injected during this step, as an already-integrated,
+        dimensionless increment to the x-ray ionized fraction (**not** a rate). It is added
+        to ``x_e`` alongside the ``* dzp`` integration, before ``x_e`` is clipped to [0, 1).
+    input_jalpha : array-like, optional
         An additive Ly-alpha flux contribution on the TsBox grid for the current solve.
-        This is added in C to the astrophysical Ly-alpha flux computed for the same step,
-        and the returned ``TsBox.J_alpha`` stores the final total used in the solver.
-        NOTE: ``j_alpha_external`` is NOT part of the cache key, so cached boxes are
-        keyed only on the usual parameters/redshift/seed. See the caching caveat in
-        ``dm21cm/v4/21cmfast_changelog.md``.
+        Unlike the two above this is a flux, not an increment: it is added in C to the
+        astrophysical Ly-alpha flux computed for the same step, and the returned
+        ``TsBox.J_alpha`` stores the final total used in the solver.
+
+        These three arguments mirror v3's ``input_heating`` / ``input_ionization`` /
+        ``input_jalpha`` source boxes, including the detail that ``input_heating`` and
+        ``input_ionization`` do **not** feed the recombination sink or the species-change
+        heating term within the same step -- those are built from the previous step's
+        state, so an injected ionization only recombines on the *next* step.
+
+        Two further points of v3 parity worth knowing: injected heating is dropped in cells
+        whose previous ``T_k`` already exceeds ``MAX_TK``, and neither increment is applied
+        for the first box (``redshift >= Z_HEAT_MAX``), whose state comes straight from
+        RECFAST -- a warning is raised in that case. ``input_jalpha`` *is* honoured there.
+
+        NOTE: none of these is part of the cache key, so cached boxes are keyed only on the
+        usual parameters/redshift/seed. Use a per-experiment cache directory, or pass
+        ``regenerate=True, write=False``, so that different injections cannot collide.
 
     Returns
     -------
@@ -656,18 +679,43 @@ def compute_spin_temperature(
         inputs=inputs,
     )
 
-    if j_alpha_external is None:
-        box.J_alpha = box.J_alpha.initialize()
-    else:
-        j_alpha_external = np.ascontiguousarray(j_alpha_external, dtype=np.float32)
-        if j_alpha_external.shape != box.J_alpha.shape:
-            raise ValueError(
-                "j_alpha_external must have shape "
-                f"{box.J_alpha.shape}, got {j_alpha_external.shape}"
-            )
-        box.J_alpha = box.J_alpha.initialize()._with_value_not_computed(
-            j_alpha_external
+    if redshift >= inputs.simulation_options.Z_HEAT_MAX and (
+        input_heating is not None or input_ionization is not None
+    ):
+        warnings.warn(
+            "input_heating/input_ionization are ignored for the first box "
+            f"(z={redshift} >= Z_HEAT_MAX), whose state is set directly from RECFAST.",
+            stacklevel=2,
         )
+
+    def _seed(value, name):
+        """Attach a caller-supplied injection grid to `box` for the C code to read."""
+        value = np.ascontiguousarray(value, dtype=np.float32)
+        if value.shape != box.spin_temperature.shape:
+            raise ValueError(
+                f"{name} must have shape {box.spin_temperature.shape}, got {value.shape}"
+            )
+        # .copy() is essential: `expose_to_c` hands C a buffer view of this very array, so
+        # without it the caller's array would alias (and, for J_alpha, be overwritten by)
+        # the box's memory.
+        return (
+            Array(value.shape, dtype=np.float32)
+            .initialize()
+            ._with_value_not_computed(value.copy())
+        )
+
+    # J_alpha is an in-out array: seeded with the external flux, overwritten with the total.
+    box.J_alpha = (
+        box.J_alpha.initialize()
+        if input_jalpha is None
+        else _seed(input_jalpha, "input_jalpha")
+    )
+    # These two are pure inputs, left untouched by C, so the returned box records what was
+    # injected. They stay None -- and thus NULL in the C struct -- when not supplied.
+    if input_heating is not None:
+        box.input_heating = _seed(input_heating, "input_heating")
+    if input_ionization is not None:
+        box.input_ionization = _seed(input_ionization, "input_ionization")
 
     # Run the C Code
     return box.compute(

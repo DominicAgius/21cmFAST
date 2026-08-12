@@ -1239,6 +1239,12 @@ class TsBox(OutputStructZ):
     xray_ionised_fraction = _arrayfield()
     kinetic_temp_neutral = _arrayfield()
     J_alpha = _arrayfield()
+    # Injection source terms, supplied by the caller of compute_spin_temperature and read
+    # (never written) by the C code. Optional so that they stay None -- and therefore
+    # absent from `arrays`, from the HDF5 layout and from the C struct -- on every run that
+    # does not inject.
+    input_heating = _arrayfield(optional=True)
+    input_ionization = _arrayfield(optional=True)
     J_21_LW = _arrayfield(optional=True)
     Q_HI: float = attrs.field(default=1.0)
 

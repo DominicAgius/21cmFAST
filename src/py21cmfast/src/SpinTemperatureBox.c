@@ -902,18 +902,22 @@ void init_first_Ts(TsBox *box, float *dens, float z, float zp, double *x_e_ave, 
 #pragma omp parallel private(box_ct) num_threads(simulation_options_global -> N_THREADS)
     {
         double gdens;
-        double external_J_alpha;
+        double input_jalpha;
         float curr_xalpha;
+        // NOTE: input_heating / input_ionization are deliberately NOT applied here. They
+        // are increments over a redshift step, and the first box has no step -- Tk and x_e
+        // are set outright from RECFAST below. input_jalpha is different: it is an
+        // instantaneous flux, and so is a well-defined input to get_Ts at any redshift.
 #pragma omp for
         for (box_ct = 0; box_ct < HII_TOT_NUM_PIXELS; box_ct++) {
             gdens = dens[box_ct] * inverse_growth_factor_z * growth_factor_zp;
-            external_J_alpha = box->J_alpha[box_ct];
+            input_jalpha = box->J_alpha[box_ct];
             box->kinetic_temp_neutral[box_ct] = TK * (1.0 + cT_ad * gdens);
             box->xray_ionised_fraction[box_ct] = xe;
-            box->J_alpha[box_ct] = external_J_alpha;
+            box->J_alpha[box_ct] = input_jalpha;
             // compute the spin temperature
             box->spin_temperature[box_ct] =
-                get_Ts(z, gdens, TK, xe, external_J_alpha, &curr_xalpha);
+                get_Ts(z, gdens, TK, xe, input_jalpha, &curr_xalpha);
         }
     }
 }
@@ -1180,7 +1184,13 @@ struct Box_rad_terms {
     double dxheat_dt;
     double dxlya_dt;
     double dstarlya_dt;
-    double external_J_alpha;
+    // Injection source terms supplied by the caller (zero when nothing is injected).
+    // input_jalpha is a flux, added to J_alpha_tot; input_heating [K] and
+    // input_ionization [dimensionless] are already-integrated increments over this step
+    // and so are added *outside* the * dzp integration, matching 21cmFAST v3.
+    double input_jalpha;
+    double input_heating;
+    double input_ionization;
     double dstarLW_dt;
     double dstarlya_cont_dt;
     double dstarlya_inj_dt;
@@ -1281,7 +1291,12 @@ struct Ts_cell get_Ts_fast(float zp, float dzp, struct spintemp_from_sfr_prefact
 
     // Update the cell quantities based on the above terms
     double x_e, Tk;
-    x_e = rad->prev_xe + (dxe_dzp * dzp);  // remember dzp is negative
+    // The injected increments enter here, alongside the * dzp integration of the
+    // astrophysical terms, exactly as in v3 (SpinTemperatureBox.c:1963,1970 there). They
+    // deliberately do NOT feed dxion_sink_dt or dspec_dzp on this step -- those are built
+    // from prev_xe / prev_Tk above -- so the injected ionization only reacts to
+    // recombination on the *next* step.
+    x_e = rad->prev_xe + (dxe_dzp * dzp) + rad->input_ionization;  // remember dzp is negative
     // can do this late in evolution if dzp is too large
     if (x_e > 1)
         x_e = 1 - FRACT_FLOAT_ERR;
@@ -1298,9 +1313,12 @@ struct Ts_cell get_Ts_fast(float zp, float dzp, struct spintemp_from_sfr_prefact
                 Tk, dxheat_dzp, dcomp_dzp, dspec_dzp, dadia_dzp, dCMBheat_dzp, eps_Lya_cont,
                 eps_Lya_inj, dzp);
 
+        // NOTE: as in v3, the injected heating sits inside the MAX_TK gate, so it is
+        // silently dropped in cells whose previous Tk already exceeds MAX_TK.
         Tk += (dxheat_dzp + dcomp_dzp + dspec_dzp + dadia_dzp + dCMBheat_dzp + eps_Lya_cont +
                eps_Lya_inj) *
-              dzp;
+                  dzp +
+              rad->input_heating;
         if (debug_printed == 0 && omp_get_thread_num() == 0) LOG_SUPER_DEBUG("--> T %.4e", Tk);
     }
     // spurious bahaviour of the trapazoidalintegrator. generally overcooling in underdensities
@@ -1311,7 +1329,7 @@ struct Ts_cell get_Ts_fast(float zp, float dzp, struct spintemp_from_sfr_prefact
     output.J_21_LW = astro_options_global->USE_MINI_HALOS ? rad->dstarLW_dt : 0.;
 
     double J_alpha_tot = rad->dstarlya_dt + rad->dxlya_dt +
-                         rad->external_J_alpha;  // not really d/dz, but the lya flux
+                         rad->input_jalpha;  // not really d/dz, but the lya flux
     output.J_alpha = J_alpha_tot;
 
     // JD: I'm leaving these as comments in case I'm wrong, but there's NO WAY a compiler doesn't
@@ -1791,6 +1809,12 @@ void ts_main(float redshift, float prev_redshift, float perturbed_field_redshift
     //    but the log10Mturn average is needed
     free_global_tables();
 
+    // Injection source grids. These are optional python-side, so either may be NULL; the
+    // reads below fall back to zero rather than branching, since `rad` is uninitialised
+    // per-thread stack and every field must be written on every iteration.
+    float *input_heating_box = this_spin_temp->input_heating;
+    float *input_ionization_box = this_spin_temp->input_ionization;
+
     // R==0 part
 #pragma omp parallel private(box_ct)
     {
@@ -1821,7 +1845,9 @@ void ts_main(float redshift, float prev_redshift, float perturbed_field_redshift
                            zp_consts.Nb_zp * (1 + curr_delta);
             rad.dstarlya_dt =
                 dstarlya_dt_box[box_ct] * zp_consts.lya_star_prefactor * zp_consts.volunit_inv;
-            rad.external_J_alpha = this_spin_temp->J_alpha[box_ct];
+            rad.input_jalpha = this_spin_temp->J_alpha[box_ct];
+            rad.input_heating = input_heating_box ? input_heating_box[box_ct] : 0.;
+            rad.input_ionization = input_ionization_box ? input_ionization_box[box_ct] : 0.;
             rad.delta = curr_delta;
             if (astro_options_global->USE_MINI_HALOS) {
                 rad.dstarLW_dt = dstarlyLW_dt_box[box_ct] * zp_consts.lya_star_prefactor *
@@ -1849,9 +1875,10 @@ void ts_main(float redshift, float prev_redshift, float perturbed_field_redshift
             // Single cell debug
             if (box_ct == 0) {
                 LOG_SUPER_DEBUG(
-                    "Cell0: delta: %.3e | xheat: %.3e | dxion: %.3e | dxlya: %.3e | dstarlya: %.3e | Jalpha_ext: %.3e",
+                    "Cell0: delta: %.3e | xheat: %.3e | dxion: %.3e | dxlya: %.3e | dstarlya: "
+                    "%.3e | inj_jalpha: %.3e | inj_heat: %.3e | inj_ion: %.3e",
                     curr_delta, rad.dxheat_dt, rad.dxion_dt, rad.dxlya_dt, rad.dstarlya_dt,
-                    rad.external_J_alpha);
+                    rad.input_jalpha, rad.input_heating, rad.input_ionization);
                 if (astro_options_global->USE_LYA_HEATING) {
                     LOG_SUPER_DEBUG("Lya inj %.3e | Lya cont %.3e", rad.dstarlya_inj_dt,
                                     rad.dstarlya_cont_dt);
